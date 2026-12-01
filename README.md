@@ -1,10 +1,8 @@
 # agy-cache-statusline
 
-**Antigravity CLI (`agy`) Statusline — zero-dependency Node.js 18+ prompt-cache, quota, and Git status line.**
+**Antigravity CLI (`agy`) Statusline: zero-dependency Node.js 18+ prompt-cache, quota, and Git status line.**
 
 A single-file, zero-dependency statusline for **Antigravity CLI (`agy` / `agy-cli`)** that renders live context usage, last-turn **prompt-cache hit ratio & uncached token delta**, wall-clock **cold-cache countdown (`cold ~HH:MM`)**, **approval / tool wait timers**, mid-cache **`MODEL CHANGED`** alerts, **5h / 7d quota & USD cost tracking**, **active subagent roles**, and lock-safe cached **Git branch / dirty / conflict / ahead-behind** indicators. Works on macOS, Linux, Windows, and Git Bash with Node.js 18+ and no npm packages.
-
-Keywords: `antigravity`, `antigravity-cli`, `agy`, `agy-cli`, `statusline`, `prompt-cache`, `prompt-caching`, `nodejs`, `cli`, `git-status`, `quota-monitor`.
 
 ## What it shows
 
@@ -116,25 +114,6 @@ node ~/.gemini/antigravity-cli/statusline.js --version
 echo '{}' | node ~/.gemini/antigravity-cli/statusline.js
 ```
 
-## Configuration
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `AGY_STATUS_TTL_MS` | `300000` (5 min) | Cold-cache idle cliff in ms. Set to a finite positive integer to override (e.g. `60000`). |
-| `AGY_STATUS_SHOW_MODE` | unset | Set to `1` to also show `cycle_mode`/`mode` and sandbox state. |
-| `AGY_STATUS_DEBUG` | unset | Set to `1` to log `agy-status` errors and Git timeouts to stderr. |
-| `XDG_CACHE_HOME` | OS tmp dir | Per-session state goes to `$XDG_CACHE_HOME/agy-status/<session>.json` (else `%TMP%/agy-status-<user>`). Override to isolate tests. |
-| `COLUMNS` | `terminal_width` | Fallback width when JSON omits `terminal_width`. Width `< 78` forces compact 2-row layout. |
-
-Examples:
-
-```bash
-AGY_STATUS_TTL_MS=60000 agy          # 1-minute cold cliff
-AGY_STATUS_SHOW_MODE=1 agy            # show mode + sandbox
-AGY_STATUS_DEBUG=1 agy                # debug stderr
-XDG_CACHE_HOME=/tmp/agy-cache agy     # isolated state dir
-```
-
 ## Uninstall
 
 Bash:
@@ -153,17 +132,6 @@ PowerShell:
 ```
 
 Uninstall removes only `statusline.js` and the three installer-written `statusLine` keys, preserving all unrelated `settings.json` keys (a `settings.json.bak` backup is written first). The `tests/` suite is git-ignored and never installed.
-
-## Development / smoke test
-
-Zero-dependency, git-ignored local check (not published):
-
-```bash
-node tests/smoke.test.js
-bash -n install.sh
-```
-
-Covers `--version`, fresh-idle `ts: 0`, TTL override, quota routing (Gemini / 3p / fallback, empty model, `bicarbonate-v1`), Git clean/dirty/conflict/ahead-behind/negative-cache, and `install.sh` dry-run/install/stack/uninstall against a temp `--target-dir`.
 
 ## License
 

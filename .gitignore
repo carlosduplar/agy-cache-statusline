@@ -1,0 +1,10 @@
+tests/
+test/
+*.test.js
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.bak
+*.tmp
+node_modules/

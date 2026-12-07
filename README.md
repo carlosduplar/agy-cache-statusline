@@ -116,7 +116,7 @@ Check it works:
 
 ```bash
 node ~/.gemini/antigravity-cli/statusline.js --version
-# agy-cache-statusline 1.0.0
+# agy-cache-statusline 1.0.1
 echo '{}' | node ~/.gemini/antigravity-cli/statusline.js
 ```
 

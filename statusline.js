@@ -24,16 +24,27 @@ const C = {
 };
 
 const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+const stripCtrl = (s) =>
+  String(s || "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/[\x00-\x1f\x7f]/g, "");
+const nonNegNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
 
 const fmtTok = (n) => {
-  if (!n || n <= 0) return "0";
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "0";
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
   return String(Math.round(n));
 };
 
 const fmtClock = (ms) => {
+  if (!Number.isFinite(ms)) return "--:--";
   const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "--:--";
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
@@ -57,20 +68,35 @@ const fmtDuration = (sec) => {
 };
 
 const parseBucket = (q) => {
-  if (!q || q.disabled || typeof q.remaining_fraction !== "number") return null;
-  let resetSec = typeof q.reset_in_seconds === "number" ? q.reset_in_seconds : null;
+  if (
+    !q ||
+    typeof q !== "object" ||
+    Array.isArray(q) ||
+    q.disabled ||
+    typeof q.remaining_fraction !== "number" ||
+    !Number.isFinite(q.remaining_fraction)
+  ) {
+    return null;
+  }
+  let resetSec =
+    typeof q.reset_in_seconds === "number" &&
+    Number.isFinite(q.reset_in_seconds) &&
+    q.reset_in_seconds >= 0
+      ? q.reset_in_seconds
+      : null;
   if (resetSec === null && q.reset_time) {
     const delta = (Date.parse(q.reset_time) - Date.now()) / 1000;
     if (Number.isFinite(delta) && delta > 0) resetSec = delta;
   }
-  return { pct: Math.round(q.remaining_fraction * 100), resetSec };
+  const pct = Math.max(0, Math.min(100, Math.round(q.remaining_fraction * 100)));
+  return { pct, resetSec };
 };
 
 const pickQuotas = (quotaObj, modelObj) => {
-  if (!quotaObj || typeof quotaObj !== "object") return [];
+  if (!quotaObj || typeof quotaObj !== "object" || Array.isArray(quotaObj)) return [];
   const entries = Object.entries(quotaObj);
   const findBucket = (exactKey, fallbackRe) => {
-    if (quotaObj[exactKey]) {
+    if (Object.prototype.hasOwnProperty.call(quotaObj, exactKey) && quotaObj[exactKey]) {
       const parsed = parseBucket(quotaObj[exactKey]);
       if (parsed) return parsed;
     }
@@ -102,7 +128,8 @@ const pickQuotas = (quotaObj, modelObj) => {
     for (const [k, v] of entries) {
       const parsed = parseBucket(v);
       if (parsed) {
-        out.push({ label: k.length > 12 ? `${k.slice(0, 11)}…` : k, ...parsed });
+        const cleanKey = stripCtrl(k).trim() || "quota";
+        out.push({ label: cleanKey.length > 12 ? `${cleanKey.slice(0, 11)}…` : cleanKey, ...parsed });
         if (out.length >= 2) break;
       }
     }
@@ -110,7 +137,10 @@ const pickQuotas = (quotaObj, modelObj) => {
   return out;
 };
 
-const sanitizeKey = (k) => String(k || "default").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 128) || "default";
+const sanitizeKey = (k) => {
+  const cleaned = String(k || "default").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 128);
+  return !cleaned || cleaned === "." || cleaned === ".." ? "default" : cleaned;
+};
 
 const getCacheDir = () => {
   if (process.env.XDG_CACHE_HOME) return path.join(process.env.XDG_CACHE_HOME, "agy-status");
@@ -136,7 +166,7 @@ const pruneStateDir = (dir) => {
     if (!f.endsWith(".tmp")) continue;
     try {
       const fp = path.join(dir, f);
-      const st = fs.statSync(fp);
+      const st = fs.lstatSync(fp);
       if (now - (st.mtimeMs || 0) > 60000) {
         try {
           fs.unlinkSync(fp);
@@ -149,7 +179,7 @@ const pruneStateDir = (dir) => {
   const withMtime = [];
   for (const f of jsonFiles) {
     try {
-      const st = fs.statSync(path.join(dir, f));
+      const st = fs.lstatSync(path.join(dir, f));
       withMtime.push({ f, mtimeMs: st.mtimeMs || 0 });
     } catch {}
   }
@@ -254,6 +284,7 @@ const parseGitPorcelain = (out) => {
       else return null;
     }
   }
+  branch = stripCtrl(branch).trim();
   if (!branch) return null;
   if (branch.length > 20) branch = `${branch.slice(0, 19)}…`;
   return { branch, ahead, behind, staged, unstaged, untracked, unmerged };
@@ -267,7 +298,7 @@ const saveStateAtomic = (filePath, jsonStr, shouldPrune) => {
     } catch {}
     const tmp = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     try {
-      fs.writeFileSync(tmp, jsonStr);
+      fs.writeFileSync(tmp, jsonStr, { encoding: "utf8", mode: 0o600 });
     } catch {
       return;
     }
@@ -293,42 +324,50 @@ if (_statusArgs.includes("--version") || _statusArgs.includes("-v")) {
   process.exit(0);
 }
 
+const MAX_STDIN_BYTES = 2 * 1024 * 1024;
 let raw = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => (raw += chunk));
-process.stdin.on("end", () => {
+let stdinOverflow = false;
+
+const render = (inputStr) => {
   try {
-    const d = JSON.parse(raw || "{}");
-    const cw = d.context_window || {};
-    const cu = cw.current_usage || null;
-    const realConvId = d.conversation_id || d.session_id || "";
+    const cleaned = String(inputStr || "").replace(/^\uFEFF/, "").trim();
+    const d = JSON.parse(cleaned || "{}");
+    if (!d || typeof d !== "object" || Array.isArray(d)) return;
+    const cw = d.context_window && typeof d.context_window === "object" ? d.context_window : {};
+    const cu = cw.current_usage && typeof cw.current_usage === "object" ? cw.current_usage : null;
+    const realConvId = typeof (d.conversation_id || d.session_id) === "string" ? d.conversation_id || d.session_id : "";
     const convKey = realConvId || "default";
-    const width = Number(d.terminal_width) || Number(process.env.COLUMNS) || 0;
+    const width = nonNegNum(d.terminal_width) || nonNegNum(process.env.COLUMNS);
     const compact = width > 0 && width < 78;
     const now = Date.now();
     const ttlMs = getTtlMs(d.model);
     const ttlSec = Math.max(1, Math.floor(ttlMs / 1000));
 
     // 1. Agent state separation: approval > running tool > active LLM call
-    const state = String(d.agent_state || d.state || "idle").toLowerCase();
+    const state = stripCtrl(d.agent_state || d.state || "idle").trim().toLowerCase() || "idle";
     const needsApproval = Boolean(d.tool_confirmation_pending) || state === "reviewing";
     const isToolRunning = !needsApproval && state === "tool_use";
     const isActive = !needsApproval && (state === "working" || state === "thinking");
 
     // 2. Context usage
-    const winSize = Number(cw.context_window_size) || 0;
-    const pct = typeof cw.used_percentage === "number" ? cw.used_percentage : null;
+    const winSize = nonNegNum(cw.context_window_size);
+    const pct =
+      typeof cw.used_percentage === "number" &&
+      Number.isFinite(cw.used_percentage) &&
+      cw.used_percentage >= 0
+        ? cw.used_percentage
+        : null;
     const usedFromPct = pct !== null && pct > 0 && winSize > 0;
     let used = 0;
     if (usedFromPct) {
       used = Math.round((pct / 100) * winSize);
     } else if (cu) {
       used =
-        (Number(cu.input_tokens) || 0) +
-        (Number(cu.cache_creation_input_tokens) || 0) +
-        (Number(cu.cache_read_input_tokens) || 0);
+        nonNegNum(cu.input_tokens) +
+        nonNegNum(cu.cache_creation_input_tokens) +
+        nonNegNum(cu.cache_read_input_tokens);
     } else {
-      used = Number(cw.total_input_tokens) || 0;
+      used = nonNegNum(cw.total_input_tokens);
     }
 
     const exceeds200k = Boolean(d.exceeds_200k_tokens);
@@ -340,9 +379,9 @@ process.stdin.on("end", () => {
     // 3. Last-turn cache hit ratio + uncached token delta
     let cachePart = `${C.dim}Cache: --${C.reset}`;
     if (cu) {
-      const cacheRead = Number(cu.cache_read_input_tokens) || 0;
-      const cacheCreate = Number(cu.cache_creation_input_tokens) || 0;
-      const rawInput = Number(cu.input_tokens) || 0;
+      const cacheRead = nonNegNum(cu.cache_read_input_tokens);
+      const cacheCreate = nonNegNum(cu.cache_creation_input_tokens);
+      const rawInput = nonNegNum(cu.input_tokens);
       const sumPrompt = rawInput + cacheCreate + cacheRead;
       let inclusive = false;
       if (usedFromPct) {
@@ -355,7 +394,7 @@ process.stdin.on("end", () => {
       const denom = uncached + cacheRead;
 
       if (denom > 0) {
-        const hitPct = Math.min(100, Math.round((cacheRead / denom) * 100));
+        const hitPct = Math.max(0, Math.min(100, Math.round((cacheRead / denom) * 100)));
         const cacheColor = hitPct >= 80 ? C.green : hitPct >= 40 ? C.yellow : C.red;
         const deltaColor = uncached >= 100000 ? C.red : uncached >= 25000 ? C.yellow : C.dim;
         const deltaStr = uncached > 0 ? ` ${deltaColor}(+${fmtTok(uncached)})${C.reset}` : "";
@@ -369,30 +408,33 @@ process.stdin.on("end", () => {
     const prevLoad = loadPrevState(stateFile);
     const prev = prevLoad.state;
 
-    const tokSig = `${cw.total_input_tokens || 0}:${cw.total_output_tokens || 0}`;
+    const tokSig = `${nonNegNum(cw.total_input_tokens)}:${nonNegNum(cw.total_output_tokens)}`;
     const modelStr = `${d.model?.id || ""} ${d.model?.display_name || ""}`.toLowerCase();
     const isOrchestrator = /orchestrator/.test(modelStr);
-    const modelSig = d.model?.id || "";
+    const modelSig = typeof d.model?.id === "string" ? d.model.id : "";
     const turnAdvanced = tokSig !== "0:0" && tokSig !== prev.sig;
     const isFreshSession = used === 0 && tokSig === "0:0" && (!prev.sig || prev.sig === "0:0");
 
     // Cache clock only refreshes on active LLM work or when token totals advance
     // (throttled while active to avoid sub-second rewrites); stays 0 while fresh+inactive.
-    let lastTs = prev.ts || 0;
+    const prevTs = prev.ts > 0 ? Math.min(prev.ts, now) : 0;
+    let lastTs = prevTs;
     if (isFreshSession && !isActive && !turnAdvanced) {
       lastTs = 0;
-    } else if (isActive || turnAdvanced || (used > 0 && !prev.ts)) {
+    } else if (isActive || turnAdvanced || (used > 0 && !prevTs)) {
       if (isActive && !turnAdvanced) {
-        if (!prev.ts || now - prev.ts >= 1000) lastTs = now;
-        else lastTs = prev.ts;
+        if (!prevTs || now - prevTs >= 1000) lastTs = now;
+        else lastTs = prevTs;
       } else {
         lastTs = now;
       }
     }
 
     // Lock timestamps per approval/tool wait; reset if a new turn advanced straight into another tool/approval
-    const approvalTs = needsApproval ? (turnAdvanced ? now : prev.approvalTs || now) : 0;
-    const toolTs = isToolRunning ? (turnAdvanced ? now : prev.toolTs || now) : 0;
+    const prevApprovalTs = prev.approvalTs > 0 ? Math.min(prev.approvalTs, now) : 0;
+    const prevToolTs = prev.toolTs > 0 ? Math.min(prev.toolTs, now) : 0;
+    const approvalTs = needsApproval ? (turnAdvanced ? now : prevApprovalTs || now) : 0;
+    const toolTs = isToolRunning ? (turnAdvanced ? now : prevToolTs || now) : 0;
     const elapsedSec = lastTs > 0 ? Math.max(0, Math.floor((now - lastTs) / 1000)) : 0;
 
     let lastTurnModel = prev.lastTurnModel || "";
@@ -414,7 +456,8 @@ process.stdin.on("end", () => {
     );
 
     // 4b. Git branch + dirty-worktree tracking (cached, single-call, 400ms timeout)
-    const gitCwd = d.workspace?.current_dir || d.workspace?.project_dir || d.cwd;
+    const rawGitCwd = d.workspace?.current_dir || d.workspace?.project_dir || d.cwd;
+    const gitCwd = typeof rawGitCwd === "string" && rawGitCwd.trim() ? rawGitCwd : "";
     const vcsType = d.vcs?.type;
     const skipGit = !gitCwd || (vcsType && vcsType !== "git");
     let gitInfo = null;
@@ -425,10 +468,13 @@ process.stdin.on("end", () => {
       const forceFresh =
         turnAdvanced || (state === "idle" && Boolean(prev.agentState) && prev.agentState !== "idle");
       if (prevGit && prevGit.cwd === gitCwd && typeof prevGit.ts === "number") {
-        if (prevGit.branch === "") {
-          if (now - prevGit.ts < 15000) useCache = true;
-        } else if (now - prevGit.ts < 4000 && !forceFresh) {
-          useCache = true;
+        const gitAge = now - prevGit.ts;
+        if (gitAge >= 0) {
+          if (prevGit.branch === "") {
+            if (gitAge < 15000) useCache = true;
+          } else if (gitAge < 4000 && !forceFresh) {
+            useCache = true;
+          }
         }
       }
       if (useCache) {
@@ -566,9 +612,9 @@ process.stdin.on("end", () => {
 
     const costObj = d.cost;
     const totalUsd = costObj?.total_usd ?? costObj?.total_cost_usd;
-    if (typeof totalUsd === "number" && totalUsd > 0) {
+    if (typeof totalUsd === "number" && Number.isFinite(totalUsd) && totalUsd > 0) {
       const prefix = costObj.estimated ? "~" : "";
-      const subUsd = Number(costObj.subagent_usd) || 0;
+      const subUsd = nonNegNum(costObj.subagent_usd);
       const subStr = !compact && subUsd >= 0.01 ? ` ${C.dim}(sub ${fmtUsd(subUsd)})${C.reset}` : "";
       secondary.push(`${C.dim}Cost:${C.reset} ${prefix}${fmtUsd(totalUsd)}${subStr}`);
     }
@@ -591,7 +637,7 @@ process.stdin.on("end", () => {
       if (!compact) {
         const names = [
           ...new Set(
-            runningList.map((s) => String(s?.role || s?.name || "").trim()).filter(Boolean)
+            runningList.map((s) => stripCtrl(s?.role || s?.name || "").trim()).filter(Boolean)
           ),
         ];
         if (names.length > 0) {
@@ -606,23 +652,23 @@ process.stdin.on("end", () => {
       }
     }
 
-    const artCount = Number(d.artifact_count) || 0;
+    const artCount = Math.floor(nonNegNum(d.artifact_count));
     if (artCount > 0) {
       secondary.push(`${C.cyan}Art:${artCount}${C.reset}`);
     }
 
-    const taskCount = Number(d.task_count) || 0;
+    const taskCount = Math.floor(nonNegNum(d.task_count));
     if (taskCount > 0) {
       secondary.push(`${C.cyan}Tasks:${taskCount}${C.reset}`);
     }
 
-    const queued = Number(d.pending_input_count) || 0;
+    const queued = Math.floor(nonNegNum(d.pending_input_count));
     if (queued > 0) {
       secondary.push(`${C.yellow}Queued:${queued}${C.reset}`);
     }
 
     if (process.env.AGY_STATUS_SHOW_MODE === "1") {
-      const mode = d.cycle_mode || d.mode;
+      const mode = stripCtrl(d.cycle_mode || d.mode || "").trim();
       if (mode) {
         secondary.push(`${C.dim}Mode:${C.reset} ${mode}`);
       }
@@ -633,33 +679,36 @@ process.stdin.on("end", () => {
     }
 
     if (gitInfo && gitInfo.branch) {
-      const stagedN = Number(gitInfo.staged) || 0;
-      const unstagedN = Number(gitInfo.unstaged) || 0;
-      const untrackedN = Number(gitInfo.untracked) || 0;
-      const unmergedN = Number(gitInfo.unmerged) || 0;
-      const aheadN = Number(gitInfo.ahead) || 0;
-      const behindN = Number(gitInfo.behind) || 0;
-      const aheadStr = aheadN > 0 ? ` ${C.cyan}↑${aheadN}${C.reset}` : "";
-      const behindStr = behindN > 0 ? ` ${C.magenta}↓${behindN}${C.reset}` : "";
-      const aheadBehind = `${aheadStr}${behindStr}`;
-      let gitSegment = "";
-      if (stagedN + unstagedN + untrackedN + unmergedN === 0) {
-        gitSegment = `${C.dim}${C.green}${gitInfo.branch}${C.reset}${aheadBehind}`;
-      } else {
-        const base = `${C.bold}${C.yellow}${gitInfo.branch}*${C.reset}`;
-        if (compact) {
-          gitSegment = `${base}${aheadBehind}`;
+      const cleanBranch = stripCtrl(gitInfo.branch).trim();
+      if (cleanBranch) {
+        const stagedN = Math.floor(nonNegNum(gitInfo.staged));
+        const unstagedN = Math.floor(nonNegNum(gitInfo.unstaged));
+        const untrackedN = Math.floor(nonNegNum(gitInfo.untracked));
+        const unmergedN = Math.floor(nonNegNum(gitInfo.unmerged));
+        const aheadN = Math.floor(nonNegNum(gitInfo.ahead));
+        const behindN = Math.floor(nonNegNum(gitInfo.behind));
+        const aheadStr = aheadN > 0 ? ` ${C.cyan}↑${aheadN}${C.reset}` : "";
+        const behindStr = behindN > 0 ? ` ${C.magenta}↓${behindN}${C.reset}` : "";
+        const aheadBehind = `${aheadStr}${behindStr}`;
+        let gitSegment = "";
+        if (stagedN + unstagedN + untrackedN + unmergedN === 0) {
+          gitSegment = `${C.dim}${C.green}${cleanBranch}${C.reset}${aheadBehind}`;
         } else {
-          const parts = [];
-          if (stagedN > 0) parts.push(`+${stagedN}`);
-          if (unstagedN > 0) parts.push(`~${unstagedN}`);
-          if (untrackedN > 0) parts.push(`?${untrackedN}`);
-          if (unmergedN > 0) parts.push(`${C.reset}${C.red}!${unmergedN}${C.reset}${C.dim}`);
-          const counts = parts.length ? ` ${C.dim}(${parts.join(" ")})${C.reset}` : "";
-          gitSegment = `${base}${counts}${aheadBehind}`;
+          const base = `${C.bold}${C.yellow}${cleanBranch}*${C.reset}`;
+          if (compact) {
+            gitSegment = `${base}${aheadBehind}`;
+          } else {
+            const parts = [];
+            if (stagedN > 0) parts.push(`+${stagedN}`);
+            if (unstagedN > 0) parts.push(`~${unstagedN}`);
+            if (untrackedN > 0) parts.push(`?${untrackedN}`);
+            if (unmergedN > 0) parts.push(`${C.reset}${C.red}!${unmergedN}${C.reset}${C.dim}`);
+            const counts = parts.length ? ` ${C.dim}(${parts.join(" ")})${C.reset}` : "";
+            gitSegment = `${base}${counts}${aheadBehind}`;
+          }
         }
+        if (gitSegment) secondary.unshift(gitSegment);
       }
-      if (gitSegment) secondary.unshift(gitSegment);
     }
 
     // 7. Width-aware layout (1 row wide, 2 rows narrow)
@@ -694,4 +743,26 @@ process.stdin.on("end", () => {
       process.stdout.write("");
     } catch {}
   }
-});
+};
+
+process.stdout.on("error", () => process.exit(0));
+process.stdin.on("error", () => process.exit(0));
+
+if (process.stdin.isTTY) {
+  render("{}");
+} else {
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    if (stdinOverflow) return;
+    if (raw.length + chunk.length > MAX_STDIN_BYTES) {
+      stdinOverflow = true;
+      raw = "";
+      process.stdin.destroy();
+      return;
+    }
+    raw += chunk;
+  });
+  process.stdin.on("end", () => {
+    if (!stdinOverflow) render(raw);
+  });
+}

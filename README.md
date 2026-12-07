@@ -9,22 +9,22 @@ A single-file, zero-dependency statusline for **Antigravity CLI (`agy` / `agy-cl
 Wide terminal (1 row when it fits, e.g. `terminal_width >= 78`):
 
 ```text
-Ctx: 128K/1M (13%) | Cache: 92% (+8K) | Last: 14:02 (cold ~14:07) | IDLE | Cost: $0.42 | 5h: 78% (2h) 7d: 91% (3d) | main ↑1
+Ctx: 128K/1.0M (13%) | Cache: 92% (+8K) | Last: 14:02 (cold ~14:07) | IDLE | main ↑1 | Cost: $0.42 | 5h: 78% (2h0m) 7d: 91% (3d0h)
 ```
 
 Compact terminal (`terminal_width < 78`, 2 rows):
 
 ```text
 Ctx: 128K (13%) | Cache: 92% (+8K) | ~14:07 | IDLE
-Cost: $0.42 | 5h: 78% | 7d: 91% | Sub:2 | main* | Art:3
+main* | Cost: $0.42 | 5h: 78% 7d: 91% | Sub:2 | Art:3
 ```
 
 Other states you will see:
 
 ```text
-Ctx: 45K/1M (5%) | Cache: 64% (+12K) | APPROVAL (since 14:03, cold ~14:08)
-Ctx: 210K/1M (21%) | Cache: 37% (+96K) | TOOL_USE (since 14:04, cold ~14:09)
-Ctx: 128K/1M (13%) | Cache: 92% (+8K) | Last: 14:02 (cold ~14:07) | WORKING MODEL CHANGED
+Ctx: 45K/1.0M (5%) | Cache: 64% (+12K) | APPROVAL (since 14:03, cold ~14:08)
+Ctx: 210K/1.0M (21%) | Cache: 37% (+96K) | TOOL_USE (since 14:04, cold ~14:09)
+Ctx: 128K/1.0M (13%) | Cache: 92% (+8K) | Last: 14:02 (cold ~14:07) | IDLE MODEL CHANGED
 Ctx: 0 | Cache: -- | IDLE
 ```
 
@@ -34,7 +34,7 @@ Ctx: 0 | Cache: -- | IDLE
 - **APPROVAL / TOOL_USE** — wait timers with `(since HH:MM)` and cold countdown.
 - **MODEL CHANGED** — mid-cache model switch warning (same cache window, new model, no new tokens yet).
 - **Cost / 5h / 7d** — `total_usd` (with `(sub $X)` split when wide) and Gemini vs. third-party (`3p`) quota routing with reset countdowns.
-- **Sub / Art / Tasks / Queued** — running subagent count with roles (`Sub:2 (Explore, Plan +1)`), artifact/task/queue counts.
+- **Sub / Art / Tasks / Queued** — running subagent count with roles (`Sub:4 (Explore, Plan, Verify +1)`), artifact/task/queue counts.
 - **Git** — cached branch (`main`), dirty star (`main*` with `(+staged ~unstaged ?untracked !unmerged)` when wide), conflict `!N`, ahead `↑N` / behind `↓N`. Single `git status --porcelain=v2` call, 400ms timeout, 4s positive / 15s negative cache, `--no-optional-locks`, atomic per-session state files.
 
 Zero dependencies: only Node.js 18+ built-ins (`fs`, `os`, `path`, `child_process`). Guaranteed exit-code-0 (silent empty output on bad input unless `AGY_STATUS_DEBUG=1`).
@@ -128,7 +128,8 @@ Bash:
 
 ```bash
 ./install.sh --uninstall
-# or: ~/.gemini/antigravity-cli/install.sh --uninstall
+# or remotely:
+curl -fsSL https://raw.githubusercontent.com/carlosduplar/agy-cache-statusline/main/install.sh | bash -s -- --uninstall
 # manual: rm ~/.gemini/antigravity-cli/statusline.js and remove
 # statusLine.type / .command / .stack_with_default from settings.json
 ```

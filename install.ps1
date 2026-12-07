@@ -22,6 +22,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($TargetDir)) {
+  Write-Error "install.ps1: error: -TargetDir cannot be empty."
+}
+$TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
 $RepoRawUrl = "https://raw.githubusercontent.com/carlosduplar/agy-cache-statusline/main/statusline.js"
 $ScriptDir = ""
 if ($MyInvocation.MyCommand.Path) {
@@ -81,8 +85,10 @@ if ($Uninstall) {
   } else {
     Write-Output "No installed file at $StatusJs."
   }
-  $env:AGY_TARGET_DIR = $TargetDir
-  & node -e @'
+  $prevTargetDir = $env:AGY_TARGET_DIR
+  try {
+    $env:AGY_TARGET_DIR = $TargetDir
+    @'
 const fs = require("fs");
 const path = require("path");
 const targetDir = process.env.AGY_TARGET_DIR;
@@ -94,10 +100,11 @@ try {
   if (e && e.code === "ENOENT") { console.log("No settings.json to clean."); process.exit(0); }
   throw e;
 }
-if (!raw || !raw.trim()) { console.log("settings.json is empty; nothing to clean."); process.exit(0); }
+const cleaned = raw.replace(/^\uFEFF/, "");
+if (!cleaned || !cleaned.trim()) { console.log("settings.json is empty; nothing to clean."); process.exit(0); }
 let settings;
 try {
-  settings = JSON.parse(raw);
+  settings = JSON.parse(cleaned);
 } catch (e) {
   console.error("install.ps1: error: existing settings.json contains invalid JSON: " + settingsPath);
   process.exit(1);
@@ -106,19 +113,39 @@ if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
   console.error("install.ps1: error: existing settings.json is not a JSON object: " + settingsPath);
   process.exit(1);
 }
-if (settings.statusLine && typeof settings.statusLine === "object") {
+if (settings.statusLine && typeof settings.statusLine === "object" && !Array.isArray(settings.statusLine)) {
+  const hasAny =
+    Object.prototype.hasOwnProperty.call(settings.statusLine, "type") ||
+    Object.prototype.hasOwnProperty.call(settings.statusLine, "command") ||
+    Object.prototype.hasOwnProperty.call(settings.statusLine, "stack_with_default");
+  if (!hasAny) {
+    console.log("No installer statusLine keys to clean.");
+    process.exit(0);
+  }
   try { fs.copyFileSync(settingsPath, settingsPath + ".bak"); } catch {}
   delete settings.statusLine.type;
   delete settings.statusLine.command;
   delete settings.statusLine.stack_with_default;
   if (Object.keys(settings.statusLine).length === 0) delete settings.statusLine;
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+  const nextJson = JSON.stringify(settings, null, 2) + "\n";
+  const tmpPath = settingsPath + "." + process.pid + ".tmp";
+  try {
+    fs.writeFileSync(tmpPath, nextJson, "utf8");
+    fs.renameSync(tmpPath, settingsPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
   console.log("Cleaned statusLine keys in " + settingsPath + " (backup: settings.json.bak).");
 } else {
   console.log("No statusLine section to clean.");
 }
-'@
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+'@ | & node -
+    $nodeExit = $LASTEXITCODE
+  } finally {
+    if ($null -eq $prevTargetDir) { Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:AGY_TARGET_DIR = $prevTargetDir }
+  }
+  if ($nodeExit -ne 0) { exit $nodeExit }
   exit 0
 }
 
@@ -143,18 +170,40 @@ if (-not (Test-Path $TargetDir)) {
 }
 
 if ($LocalSource -and (Test-Path $LocalSource)) {
-  Copy-Item $LocalSource $StatusJs -Force
-  Write-Output "Copied $LocalSource -> $StatusJs"
+  $srcFull = [System.IO.Path]::GetFullPath($LocalSource)
+  $dstFull = [System.IO.Path]::GetFullPath($StatusJs)
+  if ($srcFull.Equals($dstFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Output "statusline.js is already at $StatusJs"
+  } else {
+    Copy-Item $LocalSource $StatusJs -Force
+    Write-Output "Copied $LocalSource -> $StatusJs"
+  }
 } else {
   Write-Output "Adjacent statusline.js not found; downloading from $RepoRawUrl ..."
-  Invoke-WebRequest -Uri $RepoRawUrl -OutFile $StatusJs -UseBasicParsing
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  } catch {}
+  $tmpJs = "$StatusJs.$PID.tmp"
+  try {
+    Invoke-WebRequest -Uri $RepoRawUrl -OutFile $tmpJs -UseBasicParsing
+    if (-not (Test-Path $tmpJs) -or ((Get-Item $tmpJs).Length -eq 0)) {
+      Write-Error "install.ps1: error: downloaded statusline.js is empty."
+    }
+    Move-Item -Path $tmpJs -Destination $StatusJs -Force
+  } finally {
+    if (Test-Path $tmpJs) { Remove-Item $tmpJs -Force -ErrorAction SilentlyContinue }
+  }
   Write-Output "Downloaded $RepoRawUrl -> $StatusJs"
 }
 
-$env:AGY_TARGET_DIR = $TargetDir
-$env:AGY_STACK = if ($Stack) { "1" } else { "0" }
-$env:AGY_CMD = $StatusCmd
-& node -e @'
+$prevTargetDir = $env:AGY_TARGET_DIR
+$prevStack = $env:AGY_STACK
+$prevCmd = $env:AGY_CMD
+try {
+  $env:AGY_TARGET_DIR = $TargetDir
+  $env:AGY_STACK = if ($Stack) { "1" } else { "0" }
+  $env:AGY_CMD = $StatusCmd
+  @'
 const fs = require("fs");
 const path = require("path");
 const targetDir = process.env.AGY_TARGET_DIR;
@@ -163,12 +212,14 @@ const cmd = process.env.AGY_CMD;
 const settingsPath = path.join(targetDir, "settings.json");
 let settings = {};
 let existed = false;
+let raw = "";
 try {
-  const raw = fs.readFileSync(settingsPath, "utf8");
+  raw = fs.readFileSync(settingsPath, "utf8");
   existed = true;
-  if (raw && raw.trim()) {
+  const cleaned = raw.replace(/^\uFEFF/, "");
+  if (cleaned && cleaned.trim()) {
     try {
-      settings = JSON.parse(raw);
+      settings = JSON.parse(cleaned);
     } catch (e) {
       console.error("install.ps1: error: existing settings.json contains invalid JSON: " + settingsPath);
       process.exit(1);
@@ -177,7 +228,6 @@ try {
       console.error("install.ps1: error: existing settings.json is not a JSON object: " + settingsPath);
       process.exit(1);
     }
-    try { fs.copyFileSync(settingsPath, settingsPath + ".bak"); } catch {}
   } else {
     settings = {};
   }
@@ -192,11 +242,32 @@ if (!settings.statusLine || typeof settings.statusLine !== "object" || Array.isA
 settings.statusLine.type = "command";
 settings.statusLine.command = cmd;
 if (wantStack) settings.statusLine.stack_with_default = true;
+const nextJson = JSON.stringify(settings, null, 2) + "\n";
+if (existed && raw === nextJson) {
+  console.log("Already up to date: " + settingsPath);
+  process.exit(0);
+}
+if (existed && raw.replace(/^\uFEFF/, "").trim()) {
+  try { fs.copyFileSync(settingsPath, settingsPath + ".bak"); } catch {}
+}
 fs.mkdirSync(targetDir, { recursive: true });
-fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+const tmpPath = settingsPath + "." + process.pid + ".tmp";
+try {
+  fs.writeFileSync(tmpPath, nextJson, "utf8");
+  fs.renameSync(tmpPath, settingsPath);
+} catch (err) {
+  try { fs.unlinkSync(tmpPath); } catch {}
+  throw err;
+}
 console.log("Updated " + settingsPath + (existed ? " (backup: settings.json.bak)" : " (created)"));
-'@
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+'@ | & node -
+  $nodeExit = $LASTEXITCODE
+} finally {
+  if ($null -eq $prevTargetDir) { Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:AGY_TARGET_DIR = $prevTargetDir }
+  if ($null -eq $prevStack) { Remove-Item Env:AGY_STACK -ErrorAction SilentlyContinue } else { $env:AGY_STACK = $prevStack }
+  if ($null -eq $prevCmd) { Remove-Item Env:AGY_CMD -ErrorAction SilentlyContinue } else { $env:AGY_CMD = $prevCmd }
+}
+if ($nodeExit -ne 0) { exit $nodeExit }
 
 Write-Output "Done. statusline installed at $StatusJs"
 Write-Output "Point Antigravity at it via settings.json statusLine.command: $StatusCmd"

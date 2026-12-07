@@ -33,8 +33,8 @@ USAGE
 while [ $# -gt 0 ]; do
   case "${1:-}" in
     --target-dir)
-      if [ $# -lt 2 ]; then
-        echo "install.sh: --target-dir requires a directory argument" >&2
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "install.sh: --target-dir requires a non-empty directory argument" >&2
         exit 1
       fi
       TARGET_DIR="$2"
@@ -100,8 +100,17 @@ check_node() {
 
 check_node
 
+case "$TARGET_DIR" in
+  /*|[A-Za-z]:/*|[A-Za-z]:\\*)
+    ;;
+  *)
+    TARGET_DIR="$(pwd)/${TARGET_DIR#./}"
+    ;;
+esac
+
 STATUS_JS="${TARGET_DIR%/}/statusline.js"
 SETTINGS_JSON="${TARGET_DIR%/}/settings.json"
+NODE_TARGET_DIR="$(forward_path "${TARGET_DIR%/}")"
 FWD_JS="$(forward_path "$STATUS_JS")"
 SRC_LOCAL=""
 if [ -n "$SCRIPT_DIR" ]; then
@@ -120,7 +129,8 @@ if command -v cygpath >/dev/null 2>&1; then
       ;;
   esac
 else
-  STATUS_CMD="node \"$FWD_JS\""
+  ESCAPED_JS="$(printf '%s' "$FWD_JS" | sed 's/[\\"$`]/\\&/g')"
+  STATUS_CMD="node \"$ESCAPED_JS\""
 fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -131,7 +141,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   fi
   rm -f "$STATUS_JS"
   echo "Removed $STATUS_JS (if it existed)."
-  AGY_TARGET_DIR="$TARGET_DIR" node -e '
+  AGY_TARGET_DIR="$NODE_TARGET_DIR" node -e '
 const fs = require("fs");
 const path = require("path");
 const targetDir = process.env.AGY_TARGET_DIR || process.argv[1];
@@ -143,10 +153,11 @@ try {
   if (e && e.code === "ENOENT") { console.log("No settings.json to clean."); process.exit(0); }
   throw e;
 }
-if (!raw || !raw.trim()) { console.log("settings.json is empty; nothing to clean."); process.exit(0); }
+const cleaned = raw.replace(/^\uFEFF/, "");
+if (!cleaned || !cleaned.trim()) { console.log("settings.json is empty; nothing to clean."); process.exit(0); }
 let settings;
 try {
-  settings = JSON.parse(raw);
+  settings = JSON.parse(cleaned);
 } catch (e) {
   console.error("install.sh: error: existing settings.json contains invalid JSON: " + settingsPath);
   process.exit(1);
@@ -155,19 +166,34 @@ if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
   console.error("install.sh: error: existing settings.json is not a JSON object: " + settingsPath);
   process.exit(1);
 }
-if (settings.statusLine && typeof settings.statusLine === "object") {
+if (settings.statusLine && typeof settings.statusLine === "object" && !Array.isArray(settings.statusLine)) {
+  const hasAny =
+    Object.prototype.hasOwnProperty.call(settings.statusLine, "type") ||
+    Object.prototype.hasOwnProperty.call(settings.statusLine, "command") ||
+    Object.prototype.hasOwnProperty.call(settings.statusLine, "stack_with_default");
+  if (!hasAny) {
+    console.log("No installer statusLine keys to clean.");
+    process.exit(0);
+  }
   try { fs.copyFileSync(settingsPath, settingsPath + ".bak"); } catch {}
   delete settings.statusLine.type;
   delete settings.statusLine.command;
   delete settings.statusLine.stack_with_default;
   if (Object.keys(settings.statusLine).length === 0) delete settings.statusLine;
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+  const nextJson = JSON.stringify(settings, null, 2) + "\n";
+  const tmpPath = settingsPath + "." + process.pid + ".tmp";
+  try {
+    fs.writeFileSync(tmpPath, nextJson, "utf8");
+    fs.renameSync(tmpPath, settingsPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
   console.log("Cleaned statusLine keys in " + settingsPath + " (backup: settings.json.bak).");
 } else {
   console.log("No statusLine section to clean.");
 }
-' "$TARGET_DIR"
-  # export for node fallback (env also set below for install path)
+' "$NODE_TARGET_DIR"
   exit 0
 fi
 
@@ -189,21 +215,33 @@ fi
 mkdir -p "$TARGET_DIR"
 
 if [ -n "$SRC_LOCAL" ] && [ -f "$SRC_LOCAL" ]; then
-  cp "$SRC_LOCAL" "$STATUS_JS"
-  echo "Copied $SRC_LOCAL -> $STATUS_JS"
+  if [ "$SRC_LOCAL" -ef "$STATUS_JS" ]; then
+    echo "statusline.js is already at $STATUS_JS"
+  else
+    cp "$SRC_LOCAL" "$STATUS_JS"
+    echo "Copied $SRC_LOCAL -> $STATUS_JS"
+  fi
 else
   echo "Adjacent statusline.js not found; downloading from $REPO_RAW_URL ..."
   if ! command -v curl >/dev/null 2>&1; then
     echo "install.sh: error: curl is required for remote download but was not found." >&2
     exit 1
   fi
-  curl -fsSL "$REPO_RAW_URL" -o "$STATUS_JS"
+  TMP_JS="$(mktemp "${TARGET_DIR%/}/statusline.js.XXXXXX")"
+  trap 'rm -f "${TMP_JS:-}"' EXIT
+  curl -fsSL "$REPO_RAW_URL" -o "$TMP_JS"
+  if [ ! -s "$TMP_JS" ]; then
+    echo "install.sh: error: downloaded statusline.js is empty." >&2
+    exit 1
+  fi
+  mv -f "$TMP_JS" "$STATUS_JS"
+  trap - EXIT
   echo "Downloaded $REPO_RAW_URL -> $STATUS_JS"
 fi
 
 chmod +x "$STATUS_JS" 2>/dev/null || true
 
-AGY_TARGET_DIR="$TARGET_DIR" AGY_STACK="$STACK" AGY_CMD="$STATUS_CMD" node -e '
+AGY_TARGET_DIR="$NODE_TARGET_DIR" AGY_STACK="$STACK" AGY_CMD="$STATUS_CMD" node -e '
 const fs = require("fs");
 const path = require("path");
 const targetDir = process.env.AGY_TARGET_DIR;
@@ -212,12 +250,14 @@ const cmd = process.env.AGY_CMD;
 const settingsPath = path.join(targetDir, "settings.json");
 let settings = {};
 let existed = false;
+let raw = "";
 try {
-  const raw = fs.readFileSync(settingsPath, "utf8");
+  raw = fs.readFileSync(settingsPath, "utf8");
   existed = true;
-  if (raw && raw.trim()) {
+  const cleaned = raw.replace(/^\uFEFF/, "");
+  if (cleaned && cleaned.trim()) {
     try {
-      settings = JSON.parse(raw);
+      settings = JSON.parse(cleaned);
     } catch (e) {
       console.error("install.sh: error: existing settings.json contains invalid JSON: " + settingsPath);
       process.exit(1);
@@ -226,7 +266,6 @@ try {
       console.error("install.sh: error: existing settings.json is not a JSON object: " + settingsPath);
       process.exit(1);
     }
-    try { fs.copyFileSync(settingsPath, settingsPath + ".bak"); } catch {}
   } else {
     settings = {};
   }
@@ -241,8 +280,23 @@ if (!settings.statusLine || typeof settings.statusLine !== "object" || Array.isA
 settings.statusLine.type = "command";
 settings.statusLine.command = cmd;
 if (wantStack) settings.statusLine.stack_with_default = true;
+const nextJson = JSON.stringify(settings, null, 2) + "\n";
+if (existed && raw === nextJson) {
+  console.log("Already up to date: " + settingsPath);
+  process.exit(0);
+}
+if (existed && raw.replace(/^\uFEFF/, "").trim()) {
+  try { fs.copyFileSync(settingsPath, settingsPath + ".bak"); } catch {}
+}
 fs.mkdirSync(targetDir, { recursive: true });
-fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+const tmpPath = settingsPath + "." + process.pid + ".tmp";
+try {
+  fs.writeFileSync(tmpPath, nextJson, "utf8");
+  fs.renameSync(tmpPath, settingsPath);
+} catch (err) {
+  try { fs.unlinkSync(tmpPath); } catch {}
+  throw err;
+}
 console.log("Updated " + settingsPath + (existed ? " (backup: settings.json.bak)" : " (created)"));
 '
 

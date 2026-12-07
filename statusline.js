@@ -4,7 +4,7 @@ const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 
 const getTtlMs = (modelObj) => {
   const envTtl = Number(process.env.AGY_STATUS_TTL_MS);

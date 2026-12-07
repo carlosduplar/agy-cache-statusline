@@ -62,6 +62,12 @@ function Test-NodeVersion {
 Test-NodeVersion
 
 $ForwardJs = Get-ForwardPath $StatusJs
+# agy on Windows tokenizes statusLine.command itself: literal quotes reach
+# node and break module resolution, so never quote the path here.
+$StatusCmd = "node $ForwardJs"
+if ($ForwardJs -match '\s') {
+  Write-Warning "install.ps1: warning: install path contains spaces; agy on Windows cannot run quoted paths. Use -TargetDir without spaces if the statusline fails to load."
+}
 
 if ($Uninstall) {
   if ($DryRun) {
@@ -128,7 +134,7 @@ if ($DryRun) {
   Write-Output "[DRY-RUN] Would backup $SettingsJson to $SettingsJson.bak (if it exists)"
   $stackNote = ""
   if ($Stack) { $stackNote = ", statusLine.stack_with_default=true" }
-  Write-Output "[DRY-RUN] Would update $SettingsJson : set statusLine.type=`"command`", statusLine.command=`"node `"$ForwardJs`"`"$stackNote (preserving unrelated keys)"
+  Write-Output "[DRY-RUN] Would update $SettingsJson : set statusLine.type=`"command`", statusLine.command=`"node $ForwardJs`"$stackNote (preserving unrelated keys)"
   exit 0
 }
 
@@ -147,13 +153,13 @@ if ($LocalSource -and (Test-Path $LocalSource)) {
 
 $env:AGY_TARGET_DIR = $TargetDir
 $env:AGY_STACK = if ($Stack) { "1" } else { "0" }
-$env:AGY_FWD_JS = $ForwardJs
+$env:AGY_CMD = $StatusCmd
 & node -e @'
 const fs = require("fs");
 const path = require("path");
 const targetDir = process.env.AGY_TARGET_DIR;
 const wantStack = process.env.AGY_STACK === "1";
-const fwdJs = process.env.AGY_FWD_JS;
+const cmd = process.env.AGY_CMD;
 const settingsPath = path.join(targetDir, "settings.json");
 let settings = {};
 let existed = false;
@@ -184,7 +190,7 @@ if (!settings.statusLine || typeof settings.statusLine !== "object" || Array.isA
   settings.statusLine = {};
 }
 settings.statusLine.type = "command";
-settings.statusLine.command = `node "${fwdJs}"`;
+settings.statusLine.command = cmd;
 if (wantStack) settings.statusLine.stack_with_default = true;
 fs.mkdirSync(targetDir, { recursive: true });
 fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
@@ -193,4 +199,4 @@ console.log("Updated " + settingsPath + (existed ? " (backup: settings.json.bak)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "Done. statusline installed at $StatusJs"
-Write-Output "Point Antigravity at it via settings.json statusLine.command: node `"$ForwardJs`""
+Write-Output "Point Antigravity at it via settings.json statusLine.command: $StatusCmd"

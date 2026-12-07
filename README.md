@@ -104,11 +104,13 @@ Preview / custom dir:
 {
   "statusLine": {
     "type": "command",
-    "command": "node \"C:/Users/you/.gemini/antigravity-cli/statusline.js\"",
+    "command": "node C:/Users/you/.gemini/antigravity-cli/statusline.js",
     "stack_with_default": true
   }
 }
 ```
+
+Do not quote the path on Windows: `agy` tokenizes `command` itself there, so literal quotes reach `node` and break module resolution (`Cannot find module '<cwd>\"<path>"'`).
 
 Tip: set `"stack_with_default": true` to stack this line with the default statusline instead of replacing it. Use forward slashes in `command` for cross-shell safety in `agy` (the installers do this automatically via `cygpath -m` on Git Bash).
 
@@ -116,7 +118,7 @@ Check it works:
 
 ```bash
 node ~/.gemini/antigravity-cli/statusline.js --version
-# agy-cache-statusline 1.0.1
+# agy-cache-statusline 1.0.2
 echo '{}' | node ~/.gemini/antigravity-cli/statusline.js
 ```
 

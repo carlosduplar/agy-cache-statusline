@@ -108,6 +108,21 @@ if [ -n "$SCRIPT_DIR" ]; then
   SRC_LOCAL="${SCRIPT_DIR}/statusline.js"
 fi
 
+# agy on Windows tokenizes statusLine.command itself: literal quotes reach
+# node and break module resolution, so never quote there. On Unix agy runs
+# the command through `sh -c`, where quoting is correct (and required for
+# paths containing spaces).
+if command -v cygpath >/dev/null 2>&1; then
+  STATUS_CMD="node $FWD_JS"
+  case "$FWD_JS" in
+    *[[:space:]]*)
+      echo "install.sh: warning: install path contains spaces; agy on Windows cannot run quoted paths. Use --target-dir without spaces if the statusline fails to load." >&2
+      ;;
+  esac
+else
+  STATUS_CMD="node \"$FWD_JS\""
+fi
+
 if [ "$UNINSTALL" -eq 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "[DRY-RUN] Would remove file: $STATUS_JS"
@@ -167,7 +182,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   fi
   echo "[DRY-RUN] Would ensure directory exists: $TARGET_DIR"
   echo "[DRY-RUN] Would backup $SETTINGS_JSON to $SETTINGS_JSON.bak (if it exists)"
-  echo "[DRY-RUN] Would update $SETTINGS_JSON: set statusLine.type=\"command\", statusLine.command=\"node \\\"$FWD_JS\\\"\"$(if [ "$STACK" -eq 1 ]; then echo ', statusLine.stack_with_default=true'; fi) (preserving unrelated keys)"
+  echo "[DRY-RUN] Would update $SETTINGS_JSON: set statusLine.type=\"command\", statusLine.command=\"$STATUS_CMD\"$(if [ "$STACK" -eq 1 ]; then echo ', statusLine.stack_with_default=true'; fi) (preserving unrelated keys)"
   exit 0
 fi
 
@@ -188,12 +203,12 @@ fi
 
 chmod +x "$STATUS_JS" 2>/dev/null || true
 
-AGY_TARGET_DIR="$TARGET_DIR" AGY_STACK="$STACK" AGY_FWD_JS="$FWD_JS" node -e '
+AGY_TARGET_DIR="$TARGET_DIR" AGY_STACK="$STACK" AGY_CMD="$STATUS_CMD" node -e '
 const fs = require("fs");
 const path = require("path");
 const targetDir = process.env.AGY_TARGET_DIR;
 const wantStack = process.env.AGY_STACK === "1";
-const fwdJs = process.env.AGY_FWD_JS;
+const cmd = process.env.AGY_CMD;
 const settingsPath = path.join(targetDir, "settings.json");
 let settings = {};
 let existed = false;
@@ -224,7 +239,7 @@ if (!settings.statusLine || typeof settings.statusLine !== "object" || Array.isA
   settings.statusLine = {};
 }
 settings.statusLine.type = "command";
-settings.statusLine.command = `node "${fwdJs}"`;
+settings.statusLine.command = cmd;
 if (wantStack) settings.statusLine.stack_with_default = true;
 fs.mkdirSync(targetDir, { recursive: true });
 fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
@@ -232,4 +247,4 @@ console.log("Updated " + settingsPath + (existed ? " (backup: settings.json.bak)
 '
 
 echo "Done. statusline installed at $STATUS_JS"
-echo "Point Antigravity at it via settings.json statusLine.command: node \"$FWD_JS\""
+echo "Point Antigravity at it via settings.json statusLine.command: $STATUS_CMD"

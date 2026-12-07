@@ -64,7 +64,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 
 forward_path() {
   local p="$1"
@@ -100,7 +103,10 @@ check_node
 STATUS_JS="${TARGET_DIR%/}/statusline.js"
 SETTINGS_JSON="${TARGET_DIR%/}/settings.json"
 FWD_JS="$(forward_path "$STATUS_JS")"
-SRC_LOCAL="${SCRIPT_DIR}/statusline.js"
+SRC_LOCAL=""
+if [ -n "$SCRIPT_DIR" ]; then
+  SRC_LOCAL="${SCRIPT_DIR}/statusline.js"
+fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -152,7 +158,7 @@ fi
 
 # ---- install path ----
 if [ "$DRY_RUN" -eq 1 ]; then
-  if [ -f "$SRC_LOCAL" ]; then
+  if [ -n "$SRC_LOCAL" ] && [ -f "$SRC_LOCAL" ]; then
     echo "[DRY-RUN] Would copy adjacent statusline.js:"
     echo "[DRY-RUN]   cp \"$SRC_LOCAL\" \"$STATUS_JS\""
   else
@@ -167,7 +173,7 @@ fi
 
 mkdir -p "$TARGET_DIR"
 
-if [ -f "$SRC_LOCAL" ]; then
+if [ -n "$SRC_LOCAL" ] && [ -f "$SRC_LOCAL" ]; then
   cp "$SRC_LOCAL" "$STATUS_JS"
   echo "Copied $SRC_LOCAL -> $STATUS_JS"
 else

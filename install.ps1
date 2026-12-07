@@ -23,8 +23,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRawUrl = "https://raw.githubusercontent.com/carlosduplar/agy-cache-statusline/main/statusline.js"
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$LocalSource = Join-Path $ScriptDir "statusline.js"
+$ScriptDir = ""
+if ($MyInvocation.MyCommand.Path) {
+  $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+$LocalSource = ""
+if ($ScriptDir) {
+  $LocalSource = Join-Path $ScriptDir "statusline.js"
+}
 $StatusJs = Join-Path $TargetDir "statusline.js"
 $SettingsJson = Join-Path $TargetDir "settings.json"
 
@@ -111,7 +117,7 @@ if (settings.statusLine && typeof settings.statusLine === "object") {
 }
 
 if ($DryRun) {
-  if (Test-Path $LocalSource) {
+  if ($LocalSource -and (Test-Path $LocalSource)) {
     Write-Output "[DRY-RUN] Would copy adjacent statusline.js:"
     Write-Output "[DRY-RUN]   Copy-Item `"$LocalSource`" `"$StatusJs`""
   } else {
@@ -130,7 +136,7 @@ if (-not (Test-Path $TargetDir)) {
   New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 }
 
-if (Test-Path $LocalSource) {
+if ($LocalSource -and (Test-Path $LocalSource)) {
   Copy-Item $LocalSource $StatusJs -Force
   Write-Output "Copied $LocalSource -> $StatusJs"
 } else {

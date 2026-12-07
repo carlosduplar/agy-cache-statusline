@@ -74,6 +74,12 @@ One-liner:
 irm https://raw.githubusercontent.com/carlosduplar/agy-cache-statusline/main/install.ps1 | iex
 ```
 
+With stacking (remote + flag — `iex` can't take flags, so invoke as a scriptblock):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/carlosduplar/agy-cache-statusline/main/install.ps1))) -Stack
+```
+
 Or clone and install locally:
 
 ```powershell
